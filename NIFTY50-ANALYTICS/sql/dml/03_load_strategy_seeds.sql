@@ -1,0 +1,260 @@
+USE ROLE ACCOUNTADMIN;
+USE WAREHOUSE NIFTY50_WH;
+USE DATABASE NIFTY50_DB;
+
+EXECUTE IMMEDIATE $$
+BEGIN
+
+BEGIN TRANSACTION;
+
+-- =========================================================
+-- 1. LOAD STRATEGY CONFIGURATION
+-- =========================================================
+
+MERGE INTO STRATEGY.DIM_SECTOR_STRATEGY t
+
+USING (
+
+    SELECT
+
+        UPPER(TRIM(s.$1)) AS STRATEGY_ID,
+
+        TRIM(s.$2) AS STRATEGY_NAME,
+
+        TRIM(s.$3) AS DESCRIPTION,
+
+        UPPER(TRIM(s.$4)) AS REBALANCE_FREQUENCY,
+
+        s.$5::FLOAT AS DRIFT_THRESHOLD,
+
+        s.$6::FLOAT AS TRANSACTION_COST_BPS,
+
+        s.$7::FLOAT AS INITIAL_CAPITAL,
+
+        s.$8::DATE AS START_DATE,
+
+        s.$9::BOOLEAN AS IS_ACTIVE
+
+    FROM @UTIL.SEED_STAGE/strategies.csv
+    (
+        FILE_FORMAT => 'UTIL.FF_SEED_CSV'
+    ) s
+
+) src
+
+ON t.STRATEGY_ID = src.STRATEGY_ID
+
+WHEN MATCHED THEN UPDATE SET
+
+    t.STRATEGY_NAME = src.STRATEGY_NAME,
+
+    t.DESCRIPTION = src.DESCRIPTION,
+
+    t.REBALANCE_FREQUENCY =
+        src.REBALANCE_FREQUENCY,
+
+    t.DRIFT_THRESHOLD = src.DRIFT_THRESHOLD,
+
+    t.TRANSACTION_COST_BPS =
+        src.TRANSACTION_COST_BPS,
+
+    t.INITIAL_CAPITAL = src.INITIAL_CAPITAL,
+
+    t.START_DATE = src.START_DATE,
+
+    t.IS_ACTIVE = src.IS_ACTIVE,
+
+    t.UPDATED_AT = CURRENT_TIMESTAMP()
+
+WHEN NOT MATCHED THEN INSERT (
+
+    STRATEGY_ID,
+
+    STRATEGY_NAME,
+
+    DESCRIPTION,
+
+    REBALANCE_FREQUENCY,
+
+    DRIFT_THRESHOLD,
+
+    TRANSACTION_COST_BPS,
+
+    INITIAL_CAPITAL,
+
+    START_DATE,
+
+    IS_ACTIVE,
+
+    UPDATED_AT
+
+)
+
+VALUES (
+
+    src.STRATEGY_ID,
+
+    src.STRATEGY_NAME,
+
+    src.DESCRIPTION,
+
+    src.REBALANCE_FREQUENCY,
+
+    src.DRIFT_THRESHOLD,
+
+    src.TRANSACTION_COST_BPS,
+
+    src.INITIAL_CAPITAL,
+
+    src.START_DATE,
+
+    src.IS_ACTIVE,
+
+    CURRENT_TIMESTAMP()
+
+);
+
+
+-- =========================================================
+-- 2. LOAD TARGET SECTOR ALLOCATION
+-- =========================================================
+
+MERGE INTO STRATEGY.SECTOR_TARGET_ALLOCATION t
+
+USING (
+
+    SELECT
+
+        UPPER(TRIM(s.$1)) AS STRATEGY_ID,
+
+        UPPER(TRIM(s.$2)) AS SECTOR_CODE,
+
+        s.$3::FLOAT AS TARGET_WEIGHT,
+
+        s.$4::DATE AS EFFECTIVE_FROM
+
+    FROM @UTIL.SEED_STAGE/strategy_target_allocation.csv
+    (
+        FILE_FORMAT => 'UTIL.FF_SEED_CSV'
+    ) s
+
+) src
+
+ON t.STRATEGY_ID = src.STRATEGY_ID
+
+AND t.SECTOR_CODE = src.SECTOR_CODE
+
+AND t.EFFECTIVE_FROM = src.EFFECTIVE_FROM
+
+WHEN MATCHED THEN UPDATE SET
+
+    t.TARGET_WEIGHT = src.TARGET_WEIGHT,
+
+    t.UPDATED_AT = CURRENT_TIMESTAMP()
+
+WHEN NOT MATCHED THEN INSERT (
+
+    STRATEGY_ID,
+
+    SECTOR_CODE,
+
+    TARGET_WEIGHT,
+
+    EFFECTIVE_FROM,
+
+    UPDATED_AT
+
+)
+
+VALUES (
+
+    src.STRATEGY_ID,
+
+    src.SECTOR_CODE,
+
+    src.TARGET_WEIGHT,
+
+    src.EFFECTIVE_FROM,
+
+    CURRENT_TIMESTAMP()
+
+);
+
+COMMIT;
+
+RETURN 'STRATEGY SEEDS LOADED SUCCESSFULLY';
+
+EXCEPTION
+    WHEN OTHER THEN
+        ROLLBACK;
+        RAISE;
+
+END;
+$$;
+
+
+-- =========================================================
+-- VALIDATION
+-- =========================================================
+
+SELECT
+    'DIM_SECTOR_STRATEGY' AS TABLE_NAME,
+    COUNT(*) AS RECORD_COUNT
+
+FROM STRATEGY.DIM_SECTOR_STRATEGY
+
+UNION ALL
+
+SELECT
+    'SECTOR_TARGET_ALLOCATION',
+    COUNT(*)
+
+FROM STRATEGY.SECTOR_TARGET_ALLOCATION;
+
+
+-- Verify total allocation is 100%
+
+SELECT
+
+    STRATEGY_ID,
+
+    EFFECTIVE_FROM,
+
+    COUNT(*) AS ALLOCATED_SECTORS,
+
+    ROUND(SUM(TARGET_WEIGHT) * 100, 2)
+        AS TOTAL_WEIGHT_PCT,
+
+    CASE
+
+        WHEN ABS(SUM(TARGET_WEIGHT) - 1) < 0.000001
+
+        THEN 'PASS'
+
+        ELSE 'FAIL'
+
+    END AS ALLOCATION_STATUS
+
+FROM STRATEGY.SECTOR_TARGET_ALLOCATION
+
+GROUP BY
+    STRATEGY_ID,
+    EFFECTIVE_FROM;
+
+
+-- Check strategy and sector references
+
+SELECT a.*
+
+FROM STRATEGY.SECTOR_TARGET_ALLOCATION a
+
+LEFT JOIN STRATEGY.DIM_SECTOR_STRATEGY s
+    ON a.STRATEGY_ID = s.STRATEGY_ID
+
+LEFT JOIN CLEAN.DIM_SECTOR d
+    ON a.SECTOR_CODE = d.SECTOR_CODE
+
+WHERE s.STRATEGY_ID IS NULL
+   OR d.SECTOR_CODE IS NULL
+   OR a.TARGET_WEIGHT < 0
+   OR a.TARGET_WEIGHT > 1;

@@ -1,29 +1,8 @@
--- USE ROLE ACCOUNTADMIN;
--- USE WAREHOUSE NIFTY50_WH;
--- USE DATABASE NIFTY50_DB;
--- USE SCHEMA RAW;
-
--- SHOW STAGES IN SCHEMA RAW;
-
--- DESC TABLE RAW.EOD_LANDING;
-
--- DESC FILE FORMAT RAW.FF_LANDING_CSV;
-
--- SHOW STREAMS IN SCHEMA RAW;
-
--- LIST @RAW.NIFTY_INT_STAGE;
-
--- SHOW STAGES IN SCHEMA NIFTY50_DB.RAW;
-
--- DESC TABLE NIFTY50_DB.RAW.EOD_LANDING;
-
 -- =============================================================================
--- PROJECT : NIFTY 50 STOCK MARKET ANALYTICS
--- FILE    : 10_copy_eod_to_raw.sql
--- PURPOSE : Batch ingestion of historical stock market data
--- SOURCE  : RAW.NIFTY_INT_STAGE
--- TARGET  : RAW.EOD_LANDING
--- METHOD  : COPY INTO
+-- DML 10 | INITIAL HISTORICAL DATA INGESTION
+-- Source : Kaggle NIFTY50_all.csv
+-- Stage  : RAW.NIFTY_INT_STAGE
+-- Target : RAW.EOD_LANDING
 -- =============================================================================
 
 USE ROLE ACCOUNTADMIN;
@@ -32,17 +11,12 @@ USE DATABASE NIFTY50_DB;
 USE SCHEMA RAW;
 
 
--- =============================================================================
--- 1. VERIFY STAGED FILES
--- =============================================================================
+-- 1. Verify source file
 
 LIST @RAW.NIFTY_INT_STAGE;
 
 
--- =============================================================================
--- 2. LOAD ONE BATCH INTO RAW LANDING TABLE
--- Replace eod_batch_001.csv with the actual prepared filename.
--- =============================================================================
+-- 2. Load historical stock data
 
 COPY INTO RAW.EOD_LANDING (
     TRADE_DATE,
@@ -83,96 +57,52 @@ FROM (
         t.$13,
         t.$14,
         t.$15,
-        t.$16,
-        t.$17,
+        'UPSERT',
+        'KAGGLE',
         METADATA$FILENAME,
         METADATA$FILE_ROW_NUMBER
 
     FROM @RAW.NIFTY_INT_STAGE t
 )
 
-FILES = ('eod_batch_001.csv')
+FILES = ('NIFTY50_all.csv')
 
 FILE_FORMAT = (
     FORMAT_NAME = 'RAW.FF_LANDING_CSV'
 )
 
 ON_ERROR = 'ABORT_STATEMENT'
-
 FORCE = FALSE;
 
 
--- =============================================================================
--- 3. VERIFY TOTAL LOADED RECORDS
--- =============================================================================
+-- 3. Validate loaded records
 
-SELECT COUNT(*) AS TOTAL_RECORDS
+SELECT COUNT(*) AS TOTAL_RAW_RECORDS
 FROM RAW.EOD_LANDING;
 
 
--- =============================================================================
--- 4. VERIFY SAMPLE RECORDS
--- =============================================================================
+-- 4. Preview loaded records
 
 SELECT *
 FROM RAW.EOD_LANDING
-LIMIT 20;
+LIMIT 10;
 
 
--- =============================================================================
--- 5. VERIFY FILE-WISE RECORD COUNT
--- =============================================================================
+-- 5. Validate historical date range
 
 SELECT
-    SOURCE_FILE,
     COUNT(*) AS TOTAL_RECORDS,
-    MIN(LOADED_AT) AS FIRST_LOADED_AT,
-    MAX(LOADED_AT) AS LAST_LOADED_AT
-FROM RAW.EOD_LANDING
-GROUP BY SOURCE_FILE
-ORDER BY LAST_LOADED_AT DESC;
-
-
--- =============================================================================
--- 6. VERIFY STOCK-WISE RECORD COUNT
--- =============================================================================
-
-SELECT
-    SYMBOL,
-    COUNT(*) AS TOTAL_RECORDS,
+    COUNT(DISTINCT SYMBOL) AS TOTAL_SYMBOLS,
     MIN(TRADE_DATE) AS START_DATE,
     MAX(TRADE_DATE) AS END_DATE
-FROM RAW.EOD_LANDING
-GROUP BY SYMBOL
-ORDER BY SYMBOL;
+FROM RAW.EOD_LANDING;
 
 
--- =============================================================================
--- 7. VERIFY LOAD HISTORY
--- =============================================================================
-
-SELECT *
-FROM TABLE(
-    NIFTY50_DB.INFORMATION_SCHEMA.COPY_HISTORY(
-        TABLE_NAME => 'RAW.EOD_LANDING',
-        START_TIME => DATEADD('DAY', -1, CURRENT_TIMESTAMP())
-    )
-)
-ORDER BY LAST_LOAD_TIME DESC;
-
-
--- =============================================================================
--- 8. VERIFY CDC STREAM
--- =============================================================================
+-- 6. Verify CDC stream
 
 SELECT SYSTEM$STREAM_HAS_DATA(
     'NIFTY50_DB.RAW.EOD_LANDING_STREAM'
-) AS HAS_NEW_DATA;
-
-
-SELECT *
-FROM RAW.EOD_LANDING_STREAM
-LIMIT 20;
+) AS CDC_HAS_DATA;
 
 
 -- =============================================================================
