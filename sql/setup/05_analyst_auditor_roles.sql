@@ -1,0 +1,55 @@
+-- =============================================
+-- Project : NIFTY50 Stock Market Analytics
+-- Purpose : Analyst and Auditor role creation
+-- =============================================
+
+USE ROLE USERADMIN;
+
+-- Create Analyst Role
+CREATE ROLE IF NOT EXISTS NIFTY50_ANALYST
+    COMMENT = 'Read access to business-ready Gold datasets';
+
+-- Create Auditor Role
+CREATE ROLE IF NOT EXISTS NIFTY50_AUDITOR
+    COMMENT = 'Read access to audit logs and data lineage';
+
+-- Establish role hierarchy
+USE ROLE SECURITYADMIN;
+
+GRANT ROLE NIFTY50_ANALYST
+TO ROLE SYSADMIN;
+
+GRANT ROLE NIFTY50_AUDITOR
+TO ROLE SYSADMIN;
+
+USE ROLE SYSADMIN;
+
+-- Warehouse access
+GRANT USAGE ON WAREHOUSE NIFTY50_WH
+TO ROLE NIFTY50_ANALYST;
+
+-- Database access
+GRANT USAGE ON DATABASE NIFTY50_DB
+TO ROLE NIFTY50_ANALYST;
+
+-- Gold schema access
+GRANT USAGE ON SCHEMA NIFTY50_DB.GOLD
+TO ROLE NIFTY50_ANALYST;
+
+-- Warehouse access
+GRANT USAGE ON WAREHOUSE NIFTY50_WH
+TO ROLE NIFTY50_AUDITOR;
+
+-- Database access
+GRANT USAGE ON DATABASE NIFTY50_DB
+TO ROLE NIFTY50_AUDITOR;
+
+-- Audit schema access
+GRANT USAGE ON SCHEMA NIFTY50_DB.AUDIT
+TO ROLE NIFTY50_AUDITOR;
+
+USE ROLE SECURITYADMIN;
+
+SHOW GRANTS TO ROLE NIFTY50_ANALYST;
+
+SHOW GRANTS TO ROLE NIFTY50_AUDITOR;
