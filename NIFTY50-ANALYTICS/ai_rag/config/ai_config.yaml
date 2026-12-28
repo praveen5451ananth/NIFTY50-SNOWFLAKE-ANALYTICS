@@ -1,0 +1,66 @@
+# =============================================================================
+# ai_config.yaml - runtime configuration for the NIFTY50 AI assistant.
+# No secrets belong here: the app authenticates with the active Snowflake
+# session (Streamlit in Snowflake) or a local Snowflake CLI connection.
+# =============================================================================
+app:
+  title: "NIFTY50 AI — Stock Market Intelligence Assistant"
+  # Users allowed to see retrieval diagnostics and (truncated) pipeline errors.
+  # Compared case-insensitively with the Streamlit viewer user name.
+  admin_users:
+    - PRAVEENANANTH5451
+
+snowflake:
+  database: NIFTY50_DB
+  ai_schema: AI
+  warehouse: NIFTY50_WH
+  connection_name: default # used only outside Streamlit in Snowflake
+
+models:
+  # Tried in order; the next model is used when one is unavailable.
+  answer: ["claude-sonnet-4-5", "llama3.1-70b"]
+  router: ["claude-sonnet-4-5", "llama3.1-70b"]
+  temperature: 0.0
+  max_answer_tokens: 1200
+  max_router_tokens: 400
+
+search:
+  service: NIFTY50_DB.AI.NIFTY50_CORTEX_SEARCH
+  default_results: 5
+  max_results: 10 # hard cap on retrieval count
+  max_chunk_chars: 1800 # per chunk passed to the LLM
+
+analyst:
+  semantic_view: NIFTY50_DB.AI.NIFTY50_SEMANTIC_VIEW
+  enabled: true
+  timeout_ms: 60000
+
+sql:
+  statement_timeout_seconds: 60
+  max_result_rows: 1000 # Analyst / ad-hoc SQL
+  max_template_rows: 10000 # predefined templates (daily price series)
+  max_rows_in_prompt: 40
+  # Objects generated SQL may touch (resolved base tables from EXPLAIN).
+  allowed_schemas: ["NIFTY50_DB.CLEAN", "NIFTY50_DB.ANALYTICS", "NIFTY50_DB.STRATEGY"]
+  allowed_objects:
+    - NIFTY50_DB.UTIL.PIPELINE_RUN
+    - NIFTY50_DB.UTIL.STEP_AUDIT
+    - NIFTY50_DB.UTIL.BATCH_AUDIT
+    - NIFTY50_DB.UTIL.FILE_MANIFEST
+    - NIFTY50_DB.UTIL.LOAD_WATERMARK
+    - NIFTY50_DB.UTIL.DQ_RESULTS
+    - NIFTY50_DB.AI.NIFTY50_SEMANTIC_VIEW
+  denied_objects:
+    - NIFTY50_DB.CLEAN.STG_EOD
+    - NIFTY50_DB.CLEAN.STG_EOD_CHANGESET
+    - NIFTY50_DB.CLEAN.STG_COMPANY
+    - NIFTY50_DB.CLEAN.STG_COMPANY_CHANGESET
+
+chat:
+  max_question_chars: 1000
+  history_turns: 6 # previous messages sent to the LLM
+  history_chars_per_turn: 600
+
+logging:
+  enabled: true
+  store_question_text: true # truncated to 500 chars; set false to store nothing

@@ -1,0 +1,13 @@
+# Streamlit in Snowflake (warehouse runtime) dependencies.
+# Packages resolve from the Snowflake Anaconda channel; pin with "=".
+name: nifty50_ai
+channels:
+  - snowflake
+dependencies:
+  - python=3.11
+  - streamlit=1.52.2
+  - snowflake-snowpark-python
+  - pandas
+  - plotly=5.24.1
+  - pyyaml
+  - sqlglot=26.3.8

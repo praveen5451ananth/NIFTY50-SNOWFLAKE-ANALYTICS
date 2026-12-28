@@ -7,7 +7,6 @@
 -- =============================================================================
 
 USE ROLE ACCOUNTADMIN;
-
 -- 1. Create project database
 CREATE DATABASE IF NOT EXISTS NIFTY50_DB
     COMMENT = 'NIFTY50 stock market analytics development database';
