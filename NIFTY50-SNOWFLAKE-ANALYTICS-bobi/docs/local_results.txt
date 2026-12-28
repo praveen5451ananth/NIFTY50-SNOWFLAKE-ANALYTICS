@@ -1,0 +1,18 @@
+DEMO1 SUCCEEDED 993b4e47-27ea-4e9d-a780-4a2d85cfab77
+DEMO2 SUCCEEDED 27f1ed75-2f3c-4fcd-8329-3718e170a087
+DEMO3 SUCCEEDED d0a30cf6-6a88-466e-91f8-774062af0a08
+SUCCEEDED 8b183a19-23bd-41aa-be77-f5a7390984d6
+silver.price_batch (235192,)
+gold.fact_stock_daily (235192,)
+gold.dim_company (50,)
+gold.fact_sector_daily (64321,)
+gold.portfolio_daily (10610,)
+[('NORMALIZED', 235242), ('INSERT', 235242)]
+Full replay and missing-input recovery passed.
+..........
+----------------------------------------------------------------------
+Ran 10 tests in 0.001s
+
+OK
+235192 2000-01-03 2021-04-30 65 235192 Counter({12: 114848, 13: 16077, 14: 16077}) Counter()
+{'BAJAUTOFIN': 'BAJFINANCE', 'BHARTI': 'BHARTIARTL', 'HEROHONDA': 'HEROMOTOCO', 'HINDALC0': 'HINDALCO', 'HINDLEVER': 'HINDUNILVR', 'INFOSYSTCH': 'INFY', 'JSWSTL': 'JSWSTEEL', 'KOTAKMAH': 'KOTAKBANK', 'MUNDRAPORT': 'ADANIPORTS', 'SESAGOA': 'VEDL', 'SSLT': 'VEDL', 'TELCO': 'TATAMOTORS', 'TISCO': 'TATASTEEL', 'UNIPHOS': 'UPL', 'UTIBANK': 'AXISBANK', 'ZEETELE': 'ZEEL'}

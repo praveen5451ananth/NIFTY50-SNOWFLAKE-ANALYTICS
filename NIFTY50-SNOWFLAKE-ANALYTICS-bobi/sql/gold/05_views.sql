@@ -1,0 +1,46 @@
+USE ROLE SYSADMIN;
+USE DATABASE NIFTY50_DB;
+CREATE OR REPLACE VIEW GOLD.DIM_DATE COPY GRANTS AS
+SELECT DISTINCT trade_date, YEAR(trade_date) AS yr, QUARTER(trade_date) AS qtr, MONTH(trade_date) AS mon FROM GOLD.FACT_STOCK_DAILY;
+CREATE OR REPLACE VIEW GOLD.DIM_SECTOR COPY GRANTS AS SELECT DISTINCT industry FROM GOLD.DIM_COMPANY WHERE is_current;
+CREATE OR REPLACE VIEW GOLD.STOCK_PERFORMANCE COPY GRANTS AS
+WITH daily AS (
+ SELECT f.*,c.symbol,c.company,c.industry,
+ f.close_price::FLOAT/NULLIF(LAG(f.close_price) OVER(PARTITION BY f.isin,f.series ORDER BY trade_date),0)-1 AS daily_return
+ FROM GOLD.FACT_STOCK_DAILY f JOIN GOLD.DIM_COMPANY c ON f.isin=c.isin AND c.is_current
+)
+SELECT daily.*,
+ AVG(close_price) OVER(PARTITION BY isin,series ORDER BY trade_date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS sma20,
+ STDDEV_SAMP(daily_return) OVER(PARTITION BY isin,series ORDER BY trade_date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS volatility20,
+ DENSE_RANK() OVER(PARTITION BY trade_date ORDER BY daily_return DESC NULLS LAST) AS daily_rank
+FROM daily;
+CREATE OR REPLACE VIEW GOLD.FACT_SECTOR_DAILY COPY GRANTS AS
+SELECT trade_date, industry, COUNT(daily_return) AS observations, AVG(daily_return) AS sector_return, SUM(volume) AS total_volume
+FROM GOLD.STOCK_PERFORMANCE GROUP BY trade_date, industry;
+CREATE OR REPLACE VIEW GOLD.PERIOD_RETURNS COPY GRANTS AS
+SELECT isin,series,'MONTH' AS frequency,DATE_TRUNC('month',trade_date) AS period_start,EXP(SUM(LN(1+daily_return)))-1 AS period_return
+FROM GOLD.STOCK_PERFORMANCE GROUP BY 1,2,4
+UNION ALL
+SELECT isin,series,'YEAR',DATE_TRUNC('year',trade_date),EXP(SUM(LN(1+daily_return)))-1
+FROM GOLD.STOCK_PERFORMANCE GROUP BY 1,2,4;
+CREATE OR REPLACE VIEW GOLD.PORTFOLIO_SUMMARY COPY GRANTS AS
+SELECT strategy,MAX(trade_date) AS last_day, MAX_BY(nav,trade_date) AS final_nav, MAX_BY(hold_nav,trade_date) AS final_hold_nav, SUM(fee) AS total_fees, COUNT_IF(rebalance) AS trades
+FROM GOLD.PORTFOLIO_DAILY GROUP BY strategy;
+CREATE OR REPLACE VIEW GOLD.FACT_STOCK_PERFORMANCE AS
+SELECT p.*,
+ AVG(close_price) OVER(PARTITION BY isin,series ORDER BY trade_date ROWS BETWEEN 49 PRECEDING AND CURRENT ROW) sma50,
+ AVG(close_price) OVER(PARTITION BY isin,series ORDER BY trade_date ROWS BETWEEN 199 PRECEDING AND CURRENT ROW) sma200,
+ close_price::FLOAT / FIRST_VALUE(close_price) OVER(PARTITION BY isin,series ORDER BY trade_date)-1 cumulative_return,
+ close_price::FLOAT / MAX(close_price) OVER(PARTITION BY isin,series ORDER BY trade_date ROWS UNBOUNDED PRECEDING)-1 drawdown,
+ AVG(daily_return) OVER(PARTITION BY isin,series ORDER BY trade_date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW)
+ *SQRT(252)/NULLIF(volatility20,0) AS sharpe20_zero_rf,
+ daily_return / NULLIF(COUNT(daily_return) OVER(PARTITION BY industry,trade_date),0) sector_contribution
+FROM GOLD.STOCK_PERFORMANCE p;
+CREATE OR REPLACE VIEW GOLD.DIM_MARKET_ERA AS
+SELECT trade_date,FLOOR(yr/10)*10 AS decade_start FROM GOLD.DIM_DATE;
+CREATE OR REPLACE VIEW GOLD.FACT_PORTFOLIO_DAILY AS SELECT * FROM GOLD.PORTFOLIO_DAILY;
+CREATE OR REPLACE VIEW GOLD.FACT_PORTFOLIO_HOLDINGS AS
+SELECT p.run_id,p.strategy,p.trade_date,f.key::VARCHAR industry,f.value::FLOAT allocation,p.nav*f.value::FLOAT sector_value
+FROM GOLD.PORTFOLIO_DAILY p,LATERAL FLATTEN(INPUT=>p.weights) f;
+CREATE OR REPLACE VIEW GOLD.FACT_REBALANCING AS SELECT * FROM GOLD.PORTFOLIO_DAILY WHERE rebalance;
+CREATE OR REPLACE VIEW GOLD.FACT_TRANSACTION_COST AS SELECT run_id,strategy,trade_date,fee FROM GOLD.FACT_REBALANCING;
