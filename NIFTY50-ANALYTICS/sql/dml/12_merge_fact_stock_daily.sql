@@ -1,0 +1,299 @@
+-- ============================================================
+-- DML 12 | INCREMENTAL MERGE
+-- CLEAN.STG_EOD -> CLEAN.FACT_STOCK_DAILY
+-- ============================================================
+
+USE ROLE ACCOUNTADMIN;
+USE WAREHOUSE NIFTY50_WH;
+USE DATABASE NIFTY50_DB;
+USE SCHEMA CLEAN;
+
+BEGIN TRANSACTION;
+
+
+-- 1. Clear previous change set
+
+DELETE FROM CLEAN.STG_EOD_CHANGESET;
+
+
+-- 2. Classify incoming changes
+
+INSERT INTO CLEAN.STG_EOD_CHANGESET (
+    BATCH_ID,
+    TRADE_DATE,
+    SYMBOL,
+    SERIES,
+    PREV_CLOSE,
+    OPEN_PRICE,
+    HIGH_PRICE,
+    LOW_PRICE,
+    LAST_PRICE,
+    CLOSE_PRICE,
+    VWAP,
+    VOLUME,
+    TURNOVER_INR,
+    TRADES,
+    DELIVERABLE_VOLUME,
+    DELIVERABLE_PCT,
+    DAILY_RETURN,
+    RETURN_QUALITY,
+    RECORD_ACTION,
+    ROW_HASH,
+    OLD_ROW_HASH,
+    CHANGE_TYPE,
+    SOURCE_SYSTEM,
+    SOURCE_FILE
+)
+
+WITH latest AS (
+
+    SELECT *
+    FROM CLEAN.STG_EOD
+    WHERE MERGED_AT IS NULL
+      AND REJECT_REASON IS NULL
+
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY TRADE_DATE, SYMBOL
+        ORDER BY
+            FILE_REGISTERED_AT DESC NULLS LAST,
+            STAGED_AT DESC,
+            SOURCE_FILE DESC,
+            FILE_ROW_NUMBER DESC
+    ) = 1
+
+)
+
+SELECT
+    s.BATCH_ID,
+    s.TRADE_DATE,
+    s.SYMBOL,
+    s.SERIES,
+    s.PREV_CLOSE,
+    s.OPEN_PRICE,
+    s.HIGH_PRICE,
+    s.LOW_PRICE,
+    s.LAST_PRICE,
+    s.CLOSE_PRICE,
+    s.VWAP,
+    s.VOLUME,
+    s.TURNOVER_INR,
+    s.TRADES,
+    s.DELIVERABLE_VOLUME,
+    s.DELIVERABLE_PCT,
+    s.DAILY_RETURN,
+    s.RETURN_QUALITY,
+    s.RECORD_ACTION,
+    s.ROW_HASH,
+
+    f.ROW_HASH AS OLD_ROW_HASH,
+
+    CASE
+
+        WHEN s.RECORD_ACTION = 'DELETE'
+         AND f.SYMBOL IS NOT NULL
+         AND NOT f.IS_DELETED
+        THEN 'DELETE'
+
+        WHEN s.RECORD_ACTION = 'DELETE'
+        THEN 'NOOP_DELETE'
+
+        WHEN f.SYMBOL IS NULL
+        THEN 'INSERT'
+
+        WHEN f.IS_DELETED
+          OR f.ROW_HASH IS DISTINCT FROM s.ROW_HASH
+        THEN 'UPDATE'
+
+        ELSE 'UNCHANGED'
+
+    END AS CHANGE_TYPE,
+
+    s.SOURCE_SYSTEM,
+    s.SOURCE_FILE
+
+FROM latest s
+
+LEFT JOIN CLEAN.FACT_STOCK_DAILY f
+    ON f.TRADE_DATE = s.TRADE_DATE
+   AND f.SYMBOL = s.SYMBOL;
+
+
+-- 3. Store permanent CDC history
+
+INSERT INTO UTIL.CDC_CHANGE_LOG (
+    BATCH_ID,
+    TABLE_NAME,
+    BUSINESS_KEY,
+    CHANGE_TYPE,
+    OLD_HASH,
+    NEW_HASH,
+    CHANGE_DETAILS,
+    CHANGED_AT
+)
+
+SELECT
+    c.BATCH_ID,
+
+    'CLEAN.FACT_STOCK_DAILY',
+
+    TO_CHAR(c.TRADE_DATE, 'YYYY-MM-DD')
+        || '|' || c.SYMBOL,
+
+    c.CHANGE_TYPE,
+    c.OLD_ROW_HASH,
+    c.ROW_HASH,
+
+    OBJECT_CONSTRUCT(
+        'close_price', c.CLOSE_PRICE,
+        'volume', c.VOLUME,
+        'source_file', c.SOURCE_FILE
+    ),
+
+    CURRENT_TIMESTAMP()
+
+FROM CLEAN.STG_EOD_CHANGESET c
+
+WHERE c.CHANGE_TYPE IN (
+    'INSERT', 'UPDATE', 'DELETE'
+);
+
+
+-- 4. Incremental MERGE into fact table
+
+MERGE INTO CLEAN.FACT_STOCK_DAILY f
+
+USING (
+
+    SELECT *
+    FROM CLEAN.STG_EOD_CHANGESET
+
+    WHERE CHANGE_TYPE IN (
+        'INSERT', 'UPDATE', 'DELETE'
+    )
+
+) c
+
+ON  f.TRADE_DATE = c.TRADE_DATE
+AND f.SYMBOL = c.SYMBOL
+
+
+-- Soft delete
+
+WHEN MATCHED
+AND c.CHANGE_TYPE = 'DELETE'
+
+THEN UPDATE SET
+
+    f.IS_DELETED    = TRUE,
+    f.LAST_BATCH_ID = c.BATCH_ID,
+    f.SOURCE_FILE   = c.SOURCE_FILE,
+    f.UPDATED_AT    = CURRENT_TIMESTAMP()
+
+
+-- Update changed records
+
+WHEN MATCHED
+AND c.CHANGE_TYPE = 'UPDATE'
+
+THEN UPDATE SET
+
+    f.SERIES             = c.SERIES,
+    f.PREV_CLOSE         = c.PREV_CLOSE,
+    f.OPEN_PRICE         = c.OPEN_PRICE,
+    f.HIGH_PRICE         = c.HIGH_PRICE,
+    f.LOW_PRICE          = c.LOW_PRICE,
+    f.LAST_PRICE         = c.LAST_PRICE,
+    f.CLOSE_PRICE        = c.CLOSE_PRICE,
+    f.VWAP               = c.VWAP,
+    f.VOLUME             = c.VOLUME,
+    f.TURNOVER_INR       = c.TURNOVER_INR,
+    f.TRADES             = c.TRADES,
+    f.DELIVERABLE_VOLUME = c.DELIVERABLE_VOLUME,
+    f.DELIVERABLE_PCT    = c.DELIVERABLE_PCT,
+    f.DAILY_RETURN       = c.DAILY_RETURN,
+    f.RETURN_QUALITY     = c.RETURN_QUALITY,
+    f.IS_DELETED         = FALSE,
+    f.ROW_HASH           = c.ROW_HASH,
+    f.SOURCE_SYSTEM      = c.SOURCE_SYSTEM,
+    f.SOURCE_FILE        = c.SOURCE_FILE,
+    f.LAST_BATCH_ID      = c.BATCH_ID,
+    f.UPDATED_AT         = CURRENT_TIMESTAMP()
+
+
+-- Insert new records
+
+WHEN NOT MATCHED
+AND c.CHANGE_TYPE = 'INSERT'
+
+THEN INSERT (
+
+    TRADE_DATE,
+    DATE_KEY,
+    SYMBOL,
+    SERIES,
+    PREV_CLOSE,
+    OPEN_PRICE,
+    HIGH_PRICE,
+    LOW_PRICE,
+    LAST_PRICE,
+    CLOSE_PRICE,
+    VWAP,
+    VOLUME,
+    TURNOVER_INR,
+    TRADES,
+    DELIVERABLE_VOLUME,
+    DELIVERABLE_PCT,
+    DAILY_RETURN,
+    RETURN_QUALITY,
+    IS_DELETED,
+    ROW_HASH,
+    SOURCE_SYSTEM,
+    SOURCE_FILE,
+    FIRST_BATCH_ID,
+    LAST_BATCH_ID,
+    INSERTED_AT,
+    UPDATED_AT
+
+)
+
+VALUES (
+
+    c.TRADE_DATE,
+    TO_NUMBER(TO_CHAR(c.TRADE_DATE, 'YYYYMMDD')),
+    c.SYMBOL,
+    c.SERIES,
+    c.PREV_CLOSE,
+    c.OPEN_PRICE,
+    c.HIGH_PRICE,
+    c.LOW_PRICE,
+    c.LAST_PRICE,
+    c.CLOSE_PRICE,
+    c.VWAP,
+    c.VOLUME,
+    c.TURNOVER_INR,
+    c.TRADES,
+    c.DELIVERABLE_VOLUME,
+    c.DELIVERABLE_PCT,
+    c.DAILY_RETURN,
+    c.RETURN_QUALITY,
+    FALSE,
+    c.ROW_HASH,
+    c.SOURCE_SYSTEM,
+    c.SOURCE_FILE,
+    c.BATCH_ID,
+    c.BATCH_ID,
+    CURRENT_TIMESTAMP(),
+    CURRENT_TIMESTAMP()
+
+);
+
+
+-- 5. Mark successfully processed staging records
+
+UPDATE CLEAN.STG_EOD
+SET MERGED_AT = CURRENT_TIMESTAMP()
+WHERE MERGED_AT IS NULL
+  AND REJECT_REASON IS NULL;
+
+
+COMMIT;

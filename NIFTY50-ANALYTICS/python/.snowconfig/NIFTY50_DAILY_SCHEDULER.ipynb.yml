@@ -1,0 +1,5 @@
+location:
+  database: NIFTY50_DB
+  schema: UTIL
+  name: CODE_BUNDLE_892CAA2E
+role: ACCOUNTADMIN

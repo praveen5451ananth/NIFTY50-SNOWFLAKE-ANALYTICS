@@ -1,0 +1,30 @@
+USE ROLE ACCOUNTADMIN;
+USE DATABASE NIFTY50_DB;
+USE SCHEMA UTIL;
+
+-- Refresh repository
+
+ALTER GIT REPOSITORY
+    NIFTY50_DB.UTIL.NIFTY50_GIT_REPO
+FETCH;
+
+-- Verify branches
+
+SHOW GIT BRANCHES IN
+    NIFTY50_DB.UTIL.NIFTY50_GIT_REPO;
+
+-- Verify documentation files
+
+LIST @NIFTY50_DB.UTIL.NIFTY50_GIT_REPO/branches/Praveen/NIFTY50-ANALYTICS/docs/;
+
+-- Verify Python files
+
+LIST @NIFTY50_DB.UTIL.NIFTY50_GIT_REPO/branches/Praveen/NIFTY50-ANALYTICS/python/;
+
+-- Verify SQL files
+
+LIST @NIFTY50_DB.UTIL.NIFTY50_GIT_REPO/branches/Praveen/NIFTY50-ANALYTICS/sql/;
+
+-- Verify complete project
+
+LIST @NIFTY50_DB.UTIL.NIFTY50_GIT_REPO/branches/Praveen/NIFTY50-ANALYTICS/;

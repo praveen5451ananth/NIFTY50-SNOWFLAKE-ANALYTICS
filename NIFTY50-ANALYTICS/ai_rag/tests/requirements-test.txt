@@ -1,0 +1,6 @@
+pytest>=7
+snowflake-snowpark-python
+pandas
+pyyaml
+sqlglot==26.3.8
+requests

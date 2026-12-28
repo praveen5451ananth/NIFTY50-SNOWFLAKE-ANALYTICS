@@ -1,0 +1,546 @@
+
+-- =============================================================================
+-- DDL 11 | REPORTING VIEWS
+-- Project  : NIFTY50 STOCK MARKET ANALYTICS
+-- Database : NIFTY50_DB
+-- Warehouse: NIFTY50_WH
+--
+-- Creates:
+--   1. UTIL monitoring tables
+--   2. CLEAN.V_DIM_COMPANY_CURRENT
+--   3. CLEAN.V_STOCK_DAILY_ENRICHED
+--   4. CLEAN.V_CORPORATE_ACTIONS_DETECTED
+--   5. ANALYTICS.V_IT_VS_HEALTHCARE_SCORECARD
+--   6. ANALYTICS.V_IT_VS_HEALTHCARE_ANNUAL
+--   7. ANALYTICS.V_IT_VS_HEALTHCARE_ERA
+--   8. STRATEGY.V_CURRENT_REBALANCE_SIGNAL
+--   9. UTIL.V_PIPELINE_HEALTH
+-- =============================================================================
+
+
+-- =============================================================================
+-- 00 | SESSION CONTEXT
+-- =============================================================================
+
+USE ROLE ACCOUNTADMIN;
+USE WAREHOUSE NIFTY50_WH;
+USE DATABASE NIFTY50_DB;
+
+
+-- =============================================================================
+-- 01 | SCHEMAS
+-- =============================================================================
+
+CREATE SCHEMA IF NOT EXISTS CLEAN;
+CREATE SCHEMA IF NOT EXISTS ANALYTICS;
+CREATE SCHEMA IF NOT EXISTS STRATEGY;
+CREATE SCHEMA IF NOT EXISTS UTIL;
+
+
+-- =============================================================================
+-- 02 | UTILITY TABLES
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS UTIL.PIPELINE_RUN (
+    RUN_ID          VARCHAR(100) NOT NULL,
+    PIPELINE_NAME   VARCHAR(200),
+    START_TIME      TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    END_TIME        TIMESTAMP_NTZ,
+    RUN_STATUS      VARCHAR(30),
+    ERROR_MESSAGE   VARCHAR(5000),
+    CREATED_AT      TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS UTIL.BATCH_AUDIT (
+    BATCH_ID        VARCHAR(100) NOT NULL,
+    PIPELINE_NAME   VARCHAR(200),
+    BATCH_STATUS    VARCHAR(30),
+    START_TIME      TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    END_TIME        TIMESTAMP_NTZ,
+    ROWS_PROCESSED  NUMBER(38,0),
+    ERROR_MESSAGE   VARCHAR(5000),
+    CREATED_AT      TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS UTIL.DQ_RESULTS (
+    DQ_RESULT_ID    NUMBER AUTOINCREMENT START 1 INCREMENT 1,
+    BATCH_ID        VARCHAR(100),
+    CHECK_NAME      VARCHAR(200),
+    CHECK_STATUS    VARCHAR(30),
+    CHECK_MESSAGE   VARCHAR(5000),
+    CHECKED_AT      TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP()
+);
+
+CREATE TABLE IF NOT EXISTS UTIL.FILE_MANIFEST (
+    FILE_ID         NUMBER AUTOINCREMENT START 1 INCREMENT 1,
+    FILE_NAME       VARCHAR(500),
+    FILE_PATH       VARCHAR(1000),
+    FILE_STATUS     VARCHAR(30),
+    ROWS_LOADED     NUMBER(38,0),
+    LOAD_TIME       TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
+    ERROR_MESSAGE   VARCHAR(5000)
+);
+
+
+-- =============================================================================
+-- 03 | CURRENT COMPANY DIMENSION VIEW
+-- Actual columns verified from your DIM_COMPANY and DIM_SECTOR tables.
+-- =============================================================================
+
+CREATE OR REPLACE VIEW CLEAN.V_DIM_COMPANY_CURRENT AS
+SELECT
+    D.COMPANY_SK,
+    D.SYMBOL,
+    D.COMPANY_NAME,
+    D.ISIN,
+    D.NSE_INDUSTRY,
+    D.SECTOR_CODE,
+    S.SECTOR_NAME,
+    S.SECTOR_DESCRIPTION,
+    D.IS_INDEX_MEMBER,
+    D.EFFECTIVE_FROM,
+    D.EFFECTIVE_TO,
+    D.IS_CURRENT,
+    D.VERSION_NUMBER,
+    D.SCD2_HASH,
+    D.SOURCE_SYSTEM,
+    D.FIRST_BATCH_ID,
+    D.LAST_BATCH_ID,
+    D.CREATED_AT,
+    D.UPDATED_AT
+FROM NIFTY50_DB.CLEAN.DIM_COMPANY D
+LEFT JOIN NIFTY50_DB.CLEAN.DIM_SECTOR S
+    ON D.SECTOR_CODE = S.SECTOR_CODE
+WHERE D.IS_CURRENT = TRUE;
+
+
+-- =============================================================================
+-- 04 | ENRICHED DAILY STOCK VIEW
+-- =============================================================================
+
+CREATE OR REPLACE VIEW CLEAN.V_STOCK_DAILY_ENRICHED AS
+
+WITH STOCK_BASE AS (
+    SELECT
+        F.TRADE_DATE,
+        F.DATE_KEY,
+        F.SYMBOL,
+        F.SERIES,
+        F.PREV_CLOSE,
+        F.OPEN_PRICE,
+        F.HIGH_PRICE,
+        F.LOW_PRICE,
+        F.CLOSE_PRICE,
+        F.VWAP,
+        F.VOLUME,
+        F.TURNOVER_INR,
+        F.TRADES,
+        F.DELIVERABLE_VOLUME,
+        F.DELIVERABLE_PCT,
+        F.DAILY_RETURN,
+        F.RETURN_QUALITY,
+        F.LAST_BATCH_ID,
+        F.IS_DELETED,
+
+        LAG(F.CLOSE_PRICE) OVER (
+            PARTITION BY F.SYMBOL
+            ORDER BY F.TRADE_DATE
+        ) AS PREV_DAY_CLOSE
+
+    FROM NIFTY50_DB.CLEAN.FACT_STOCK_DAILY F
+    WHERE COALESCE(F.IS_DELETED, FALSE) = FALSE
+),
+
+CORPORATE_ACTION_BASE AS (
+    SELECT
+        *,
+        CASE
+            WHEN PREV_DAY_CLOSE IS NOT NULL
+             AND PREV_DAY_CLOSE > 0
+             AND PREV_CLOSE IS NOT NULL
+             AND PREV_CLOSE > 0
+            THEN PREV_CLOSE / PREV_DAY_CLOSE
+            ELSE 1.0
+        END AS CA_ADJ_RATIO
+    FROM STOCK_BASE
+),
+
+ADJUSTED_BASE AS (
+    SELECT
+        *,
+        EXP(
+            SUM(
+                LN(
+                    CASE
+                        WHEN CA_ADJ_RATIO > 0
+                        THEN CA_ADJ_RATIO
+                        ELSE 1.0
+                    END
+                )
+            ) OVER (
+                PARTITION BY SYMBOL
+                ORDER BY TRADE_DATE DESC
+                ROWS BETWEEN UNBOUNDED PRECEDING
+                AND 1 PRECEDING
+            )
+        ) AS ADJUSTMENT_FACTOR
+    FROM CORPORATE_ACTION_BASE
+)
+
+SELECT
+    A.TRADE_DATE,
+    A.DATE_KEY,
+
+    DD.YEAR,
+    DD.MONTH,
+    DD.FISCAL_YEAR,
+
+    A.SYMBOL,
+    A.SERIES,
+
+    A.PREV_CLOSE,
+    A.OPEN_PRICE,
+    A.HIGH_PRICE,
+    A.LOW_PRICE,
+    A.CLOSE_PRICE,
+    A.VWAP,
+
+    A.VOLUME,
+    A.TURNOVER_INR,
+    A.TRADES,
+    A.DELIVERABLE_VOLUME,
+    A.DELIVERABLE_PCT,
+
+    A.DAILY_RETURN,
+    A.RETURN_QUALITY,
+
+    A.CA_ADJ_RATIO,
+    COALESCE(A.ADJUSTMENT_FACTOR, 1.0)
+        AS ADJUSTMENT_FACTOR,
+
+    A.CLOSE_PRICE
+        * COALESCE(A.ADJUSTMENT_FACTOR, 1.0)
+        AS ADJUSTED_CLOSE_PRICE,
+
+    D.COMPANY_SK,
+    D.COMPANY_NAME,
+    D.ISIN,
+    D.NSE_INDUSTRY,
+    D.SECTOR_CODE,
+    S.SECTOR_NAME,
+
+    D.IS_INDEX_MEMBER,
+
+    A.LAST_BATCH_ID,
+    A.IS_DELETED
+
+FROM ADJUSTED_BASE A
+
+LEFT JOIN NIFTY50_DB.CLEAN.DIM_COMPANY D
+    ON A.SYMBOL = D.SYMBOL
+   AND A.TRADE_DATE >= D.EFFECTIVE_FROM
+   AND A.TRADE_DATE <= D.EFFECTIVE_TO
+
+LEFT JOIN NIFTY50_DB.CLEAN.DIM_SECTOR S
+    ON D.SECTOR_CODE = S.SECTOR_CODE
+
+LEFT JOIN NIFTY50_DB.CLEAN.DIM_DATE DD
+    ON A.DATE_KEY = DD.DATE_KEY;
+
+
+-- =============================================================================
+-- 05 | CORPORATE ACTIONS DETECTED
+-- =============================================================================
+
+CREATE OR REPLACE VIEW CLEAN.V_CORPORATE_ACTIONS_DETECTED AS
+SELECT
+    TRADE_DATE,
+    SYMBOL,
+    COMPANY_NAME,
+    PREV_DAY_CLOSE,
+    PREV_CLOSE,
+    CA_ADJ_RATIO,
+
+    ROUND(
+        (CA_ADJ_RATIO - 1) * 100,
+        4
+    ) AS CORPORATE_ACTION_CHANGE_PCT,
+
+    CASE
+        WHEN CA_ADJ_RATIO >= 1.5
+            THEN 'POSSIBLE BONUS / SPLIT'
+
+        WHEN CA_ADJ_RATIO <= 0.8
+            THEN 'POSSIBLE SPLIT / CORPORATE ACTION'
+
+        ELSE 'REVIEW'
+    END AS CORPORATE_ACTION_TYPE,
+
+    LAST_BATCH_ID
+
+FROM (
+    SELECT
+        E.*,
+        LAG(E.CLOSE_PRICE) OVER (
+            PARTITION BY E.SYMBOL
+            ORDER BY E.TRADE_DATE
+        ) AS PREV_DAY_CLOSE
+    FROM CLEAN.V_STOCK_DAILY_ENRICHED E
+)
+
+WHERE CA_ADJ_RATIO IS NOT NULL
+  AND (
+       CA_ADJ_RATIO >= 1.5
+       OR CA_ADJ_RATIO <= 0.8
+  );
+
+
+-- =============================================================================
+-- 06 | IT VS HEALTHCARE SCORECARD
+-- =============================================================================
+
+CREATE OR REPLACE VIEW ANALYTICS.V_IT_VS_HEALTHCARE_SCORECARD AS
+SELECT
+    *
+FROM NIFTY50_DB.ANALYTICS.SECTOR_SCORECARD
+WHERE UPPER(SECTOR_CODE) IN (
+    'IT',
+    'HEALTHCARE'
+);
+
+
+-- =============================================================================
+-- 07 | IT VS HEALTHCARE ANNUAL COMPARISON
+-- =============================================================================
+
+CREATE OR REPLACE VIEW ANALYTICS.V_IT_VS_HEALTHCARE_ANNUAL AS
+
+SELECT
+    IT.TRADE_YEAR,
+
+    IT.ANNUAL_RETURN_PCT
+        AS IT_ANNUAL_RETURN_PCT,
+
+    HC.ANNUAL_RETURN_PCT
+        AS HEALTHCARE_ANNUAL_RETURN_PCT,
+
+    IT.ANNUAL_VOLATILITY_PCT
+        AS IT_VOLATILITY_PCT,
+
+    HC.ANNUAL_VOLATILITY_PCT
+        AS HEALTHCARE_VOLATILITY_PCT,
+
+    IT.BENCHMARK_RETURN_PCT
+        AS IT_BENCHMARK_RETURN_PCT,
+
+    HC.BENCHMARK_RETURN_PCT
+        AS HEALTHCARE_BENCHMARK_RETURN_PCT
+
+FROM NIFTY50_DB.ANALYTICS.SECTOR_ANNUAL_PERFORMANCE IT
+
+INNER JOIN NIFTY50_DB.ANALYTICS.SECTOR_ANNUAL_PERFORMANCE HC
+    ON IT.TRADE_YEAR = HC.TRADE_YEAR
+
+WHERE UPPER(IT.SECTOR_CODE) = 'IT'
+  AND UPPER(HC.SECTOR_CODE) = 'HEALTHCARE';
+
+
+-- =============================================================================
+-- 08 | IT VS HEALTHCARE ERA COMPARISON
+-- =============================================================================
+
+CREATE OR REPLACE VIEW ANALYTICS.V_IT_VS_HEALTHCARE_ERA AS
+
+SELECT
+    *
+FROM NIFTY50_DB.ANALYTICS.SECTOR_ERA_PERFORMANCE
+
+WHERE UPPER(SECTOR_CODE) IN (
+    'IT',
+    'HEALTHCARE'
+);
+
+
+-- =============================================================================
+-- 09 | CURRENT PORTFOLIO REBALANCE SIGNAL
+-- =============================================================================
+
+CREATE OR REPLACE VIEW STRATEGY.V_CURRENT_REBALANCE_SIGNAL AS
+
+WITH LATEST_HOLDING_DATE AS (
+    SELECT
+        STRATEGY_ID,
+        MAX(TRADE_DATE) AS TRADE_DATE
+    FROM NIFTY50_DB.STRATEGY.FACT_PORTFOLIO_HOLDING_DAILY
+    GROUP BY STRATEGY_ID
+),
+
+LATEST_HOLDINGS AS (
+    SELECT
+        H.STRATEGY_ID,
+        H.TRADE_DATE,
+        H.SYMBOL,
+        H.QUANTITY,
+        H.PRICE,
+        H.MARKET_VALUE,
+        H.PORTFOLIO_WEIGHT,
+        H.TARGET_WEIGHT,
+        H.WEIGHT_DRIFT,
+        H.BATCH_ID
+
+    FROM NIFTY50_DB.STRATEGY.FACT_PORTFOLIO_HOLDING_DAILY H
+
+    INNER JOIN LATEST_HOLDING_DATE L
+        ON H.STRATEGY_ID = L.STRATEGY_ID
+       AND H.TRADE_DATE = L.TRADE_DATE
+)
+
+SELECT
+    H.STRATEGY_ID,
+
+    D.STRATEGY_CODE,
+    D.STRATEGY_NAME,
+
+    H.TRADE_DATE,
+    H.SYMBOL,
+
+    H.QUANTITY,
+    H.PRICE,
+    H.MARKET_VALUE,
+
+    H.PORTFOLIO_WEIGHT,
+    H.TARGET_WEIGHT,
+    H.WEIGHT_DRIFT,
+
+    H.TARGET_WEIGHT - H.PORTFOLIO_WEIGHT
+        AS WEIGHT_DIFFERENCE,
+
+    CASE
+        WHEN H.TARGET_WEIGHT - H.PORTFOLIO_WEIGHT > 0.01
+            THEN 'BUY / INCREASE'
+
+        WHEN H.TARGET_WEIGHT - H.PORTFOLIO_WEIGHT < -0.01
+            THEN 'SELL / REDUCE'
+
+        ELSE 'HOLD'
+    END AS REBALANCE_SIGNAL,
+
+    H.BATCH_ID
+
+FROM LATEST_HOLDINGS H
+
+LEFT JOIN NIFTY50_DB.STRATEGY.DIM_STRATEGY D
+    ON H.STRATEGY_ID = D.STRATEGY_ID;
+
+
+-- =============================================================================
+-- 10 | PIPELINE HEALTH MONITORING VIEW
+-- =============================================================================
+
+CREATE OR REPLACE VIEW UTIL.V_PIPELINE_HEALTH AS
+
+SELECT
+    CURRENT_TIMESTAMP() AS REPORT_GENERATED_AT,
+
+    (SELECT COUNT(*)
+     FROM UTIL.PIPELINE_RUN)
+        AS TOTAL_PIPELINE_RUNS,
+
+    (SELECT COUNT_IF(UPPER(RUN_STATUS) = 'SUCCESS')
+     FROM UTIL.PIPELINE_RUN)
+        AS SUCCESSFUL_PIPELINE_RUNS,
+
+    (SELECT COUNT_IF(UPPER(RUN_STATUS) = 'FAILED')
+     FROM UTIL.PIPELINE_RUN)
+        AS FAILED_PIPELINE_RUNS,
+
+    (SELECT RUN_STATUS
+     FROM UTIL.PIPELINE_RUN
+     ORDER BY START_TIME DESC
+     LIMIT 1)
+        AS LATEST_PIPELINE_STATUS,
+
+    (SELECT START_TIME
+     FROM UTIL.PIPELINE_RUN
+     ORDER BY START_TIME DESC
+     LIMIT 1)
+        AS LATEST_PIPELINE_START_TIME,
+
+    (SELECT COUNT(*)
+     FROM UTIL.BATCH_AUDIT)
+        AS TOTAL_BATCHES,
+
+    (SELECT COUNT_IF(UPPER(BATCH_STATUS) = 'FAILED')
+     FROM UTIL.BATCH_AUDIT)
+        AS FAILED_BATCHES,
+
+    (SELECT COUNT(*)
+     FROM UTIL.DQ_RESULTS)
+        AS TOTAL_DQ_CHECKS,
+
+    (SELECT COUNT_IF(UPPER(CHECK_STATUS) IN ('FAILED', 'FAIL'))
+     FROM UTIL.DQ_RESULTS)
+        AS FAILED_DQ_CHECKS,
+
+    (SELECT COUNT(*)
+     FROM UTIL.FILE_MANIFEST)
+        AS TOTAL_FILES,
+
+    (SELECT COUNT_IF(UPPER(FILE_STATUS) IN ('FAILED', 'ERROR'))
+     FROM UTIL.FILE_MANIFEST)
+        AS FAILED_FILES,
+
+    (SELECT MAX(TRADE_DATE)
+     FROM CLEAN.FACT_STOCK_DAILY
+     WHERE COALESCE(IS_DELETED, FALSE) = FALSE)
+        AS LATEST_STOCK_TRADE_DATE;
+
+
+-- =============================================================================
+-- 11 | VALIDATION
+-- Run each SHOW command separately.
+-- =============================================================================
+
+SHOW TABLES IN SCHEMA NIFTY50_DB.UTIL;
+
+SHOW VIEWS IN SCHEMA NIFTY50_DB.CLEAN;
+
+SHOW VIEWS IN SCHEMA NIFTY50_DB.ANALYTICS;
+
+SHOW VIEWS IN SCHEMA NIFTY50_DB.STRATEGY;
+
+SHOW VIEWS IN SCHEMA NIFTY50_DB.UTIL;
+
+
+-- =============================================================================
+-- 12 | VIEW INVENTORY
+-- =============================================================================
+
+SELECT
+    TABLE_SCHEMA,
+    TABLE_NAME
+FROM NIFTY50_DB.INFORMATION_SCHEMA.VIEWS
+WHERE TABLE_SCHEMA IN (
+    'CLEAN',
+    'ANALYTICS',
+    'STRATEGY',
+    'UTIL'
+)
+AND TABLE_NAME IN (
+    'V_DIM_COMPANY_CURRENT',
+    'V_STOCK_DAILY_ENRICHED',
+    'V_CORPORATE_ACTIONS_DETECTED',
+    'V_IT_VS_HEALTHCARE_SCORECARD',
+    'V_IT_VS_HEALTHCARE_ANNUAL',
+    'V_IT_VS_HEALTHCARE_ERA',
+    'V_CURRENT_REBALANCE_SIGNAL',
+    'V_PIPELINE_HEALTH'
+)
+ORDER BY
+    TABLE_SCHEMA,
+    TABLE_NAME;
+
+
+-- =============================================================================
+-- END OF DDL 11
+-- =============================================================================
